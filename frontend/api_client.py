@@ -21,10 +21,17 @@ class FmmApiClient:
         base_url: str,
         token: str | None = None,
         timeout: float = 30.0,
+        trust_env: bool | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        if trust_env is None:
+            # Avoid corporate/system proxies breaking localhost API calls on Ethernet.
+            trust_env = not self.base_url.startswith(
+                ("http://127.0.0.1", "http://localhost", "https://127.0.0.1", "https://localhost")
+            )
+        self.trust_env = trust_env
 
     def _headers(self) -> dict[str, str]:
         if self.token:
@@ -34,7 +41,7 @@ class FmmApiClient:
     def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
         url = f"{self.base_url}{path}"
         try:
-            with httpx.Client(timeout=self.timeout) as client:
+            with httpx.Client(timeout=self.timeout, trust_env=self.trust_env) as client:
                 response = client.request(
                     method, url, headers=self._headers(), **kwargs
                 )
@@ -239,7 +246,7 @@ class FmmApiClient:
         events: list[dict[str, Any]] = []
         url = f"{self.base_url}/chat/stream"
         try:
-            with httpx.Client(timeout=self.timeout) as client:
+            with httpx.Client(timeout=self.timeout, trust_env=self.trust_env) as client:
                 with client.stream(
                     "POST", url, headers=self._headers(), json=payload
                 ) as response:

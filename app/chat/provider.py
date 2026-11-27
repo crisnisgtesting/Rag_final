@@ -1,4 +1,4 @@
-"""Chat completion providers. Gemini is the Phase 2 default."""
+﻿"""Chat completion providers. Gemini is the Phase 2 default."""
 
 from __future__ import annotations
 
@@ -8,6 +8,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.config import Settings
+from app.vision.databricks_auth import (
+    databricks_auth_configured,
+    get_databricks_bearer_token,
+)
 from app.vision.http import request_with_retry
 
 
@@ -214,6 +218,89 @@ class QwenChatProvider(ChatProvider):
         )
 
 
+class DatabricksChatProvider(ChatProvider):
+    provider_name = "databricks"
+
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings)
+        if not (settings.databricks_host or "").strip():
+            raise ChatConfigurationError("DATABRICKS_HOST is not configured")
+        if not self.model_name:
+            raise ChatConfigurationError(
+                "DATABRICKS_CHAT_ENDPOINT or DATABRICKS_VISION_ENDPOINT must be configured"
+            )
+        if not databricks_auth_configured(settings):
+            raise ChatConfigurationError(
+                "Databricks auth is not configured: provide DATABRICKS_TOKEN or "
+                "DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET"
+            )
+
+    @property
+    def model_name(self) -> str:
+        return self.settings.effective_databricks_chat_endpoint
+
+    async def complete(
+        self,
+        *,
+        system: str,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+    ) -> ChatResult:
+        token = await get_databricks_bearer_token(
+            self.settings, timeout=min(self.settings.chat_timeout_seconds, 60.0)
+        )
+        payload = {
+            "messages": [{"role": "system", "content": system}, *messages],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        host = (self.settings.databricks_host or "").rstrip("/")
+        url = f"{host}/serving-endpoints/{self.model_name}/invocations"
+        started = time.perf_counter()
+        response = await request_with_retry(
+            method="POST",
+            url=url,
+            provider=self.provider_name,
+            timeout=self.settings.chat_timeout_seconds,
+            max_retries=self.settings.vision_max_retries,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {token}",
+            },
+            json_body=payload,
+            trust_env=bool(self.settings.databricks_trust_env),
+        )
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        try:
+            body = response.json()
+            text = body["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise ChatError(
+                f"Unexpected Databricks chat response: {type(exc).__name__}"
+            ) from exc
+        if isinstance(text, list):
+            text = "\n".join(
+                part.get("text", "")
+                for part in text
+                if isinstance(part, dict) and isinstance(part.get("text"), str)
+            )
+        if not isinstance(text, str) or not text.strip():
+            raise ChatError("Databricks returned no answer")
+        usage_raw = body.get("usage") or {}
+        return ChatResult(
+            content=text.strip(),
+            provider=self.provider_name,
+            model=self.model_name,
+            latency_ms=latency_ms,
+            usage={
+                "input_tokens": usage_raw.get("prompt_tokens"),
+                "output_tokens": usage_raw.get("completion_tokens"),
+                "total_tokens": usage_raw.get("total_tokens"),
+            },
+        )
+
+
 def build_chat_provider(settings: Settings) -> ChatProvider:
     name = (settings.chat_provider or "").strip().lower()
     if name == "gemini":
@@ -221,5 +308,5 @@ def build_chat_provider(settings: Settings) -> ChatProvider:
     if name == "qwen":
         return QwenChatProvider(settings)
     if name == "databricks":
-        raise ChatConfigurationError("Databricks chat is not implemented in Phase 2")
+        return DatabricksChatProvider(settings)
     raise ChatConfigurationError(f"Unsupported chat provider '{settings.chat_provider}'")

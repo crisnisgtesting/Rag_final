@@ -9,6 +9,7 @@ from typing import Any
 
 from app.config import Settings
 from app.vision.base import VisionConfigurationError, VisionProvider
+from app.vision.databricks_auth import databricks_auth_configured
 from app.vision.databricks_provider import DatabricksVisionProvider
 from app.vision.fake_provider import FakeVisionProvider
 from app.vision.gemini_provider import GeminiVisionProvider
@@ -68,14 +69,9 @@ def _gemini_configured(settings: Settings) -> bool:
 
 
 def _databricks_configured(settings: Settings) -> bool:
-    token = (
-        settings.databricks_token.get_secret_value()
-        if settings.databricks_token is not None
-        else ""
-    )
     return bool(
         (settings.databricks_host or "").strip()
-        and token.strip()
+        and databricks_auth_configured(settings)
         and (settings.databricks_vision_endpoint or "").strip()
     )
 
@@ -114,9 +110,6 @@ def provider_summaries(
             "configured": _databricks_configured(settings),
             "is_active": active == "databricks",
             "endpoint": settings.databricks_host,
-            "credential_configured": bool(
-                settings.databricks_token
-                and settings.databricks_token.get_secret_value()
-            ),
+            "credential_configured": databricks_auth_configured(settings),
         },
     ]

@@ -30,9 +30,10 @@ async def request_with_retry(
     max_retries: int,
     headers: dict[str, str] | None = None,
     json_body: dict[str, Any] | None = None,
+    trust_env: bool = True,
 ) -> httpx.Response:
     last_error: VisionRequestError | None = None
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, trust_env=trust_env) as client:
         for attempt in range(max_retries + 1):
             started = time.perf_counter()
             try:

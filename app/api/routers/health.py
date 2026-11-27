@@ -1,6 +1,7 @@
-"""Health, readiness and liveness endpoints.
+﻿"""Health, readiness and liveness endpoints.
 
-Readiness checks PostgreSQL and pgvector. It never invokes an LLM.
+Readiness checks PostgreSQL, pgvector, and schema migration readiness.
+It never invokes an LLM and never exposes credentials.
 """
 
 from __future__ import annotations
@@ -35,11 +36,12 @@ async def readiness() -> JSONResponse:
                 "version": __version__,
                 "database": False,
                 "pgvector": False,
+                "schema_ready": False,
                 "detail": "database unavailable",
             },
         )
 
-    ready = bool(db.get("database") and db.get("pgvector"))
+    ready = bool(db.get("database") and db.get("pgvector") and db.get("schema_ready"))
     payload = {
         "status": "ready" if ready else "not_ready",
         "version": __version__,
@@ -47,7 +49,21 @@ async def readiness() -> JSONResponse:
         "server_version": db.get("server_version"),
         "pgvector": db.get("pgvector", False),
         "pgvector_version": db.get("pgvector_version"),
+        "schema_ready": db.get("schema_ready", False),
+        "pending_migrations_count": len(db.get("pending_migrations", [])),
+        "checksum_mismatches": db.get("checksum_mismatches", []),
     }
+    detail = None
+    if not db.get("database"):
+        detail = "database unavailable"
+    elif not db.get("pgvector"):
+        detail = "pgvector extension missing"
+    elif db.get("checksum_mismatches"):
+        detail = "migration checksum mismatch"
+    elif not db.get("schema_ready"):
+        detail = "pending migrations; run scripts/setup.py or python -m app.db.migrate"
+    if detail:
+        payload["detail"] = detail
     return JSONResponse(
         status_code=status.HTTP_200_OK if ready else status.HTTP_503_SERVICE_UNAVAILABLE,
         content=payload,

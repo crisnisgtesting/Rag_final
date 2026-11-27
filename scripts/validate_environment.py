@@ -1,7 +1,7 @@
-"""Environment validation for development and deployment.
+﻿"""Environment validation for development and deployment.
 
 Checks Python version, dependencies, configuration, directories, database
-connectivity and pgvector. Never prints secrets.
+connectivity, pgvector and migration readiness. Never prints secrets.
 """
 
 from __future__ import annotations
@@ -61,10 +61,11 @@ def _check_config() -> tuple[bool, list[str]]:
     try:
         settings = get_settings()
     except Exception as exc:  # noqa: BLE001
-        return False, [f"Configuration error: {exc}"]
+        return False, [f"Configuration error: {type(exc).__name__}: {exc}"]
 
     notes.append(f"APP_ENV={settings.app_env}")
     notes.append(f"VISION_PROVIDER={settings.vision_provider}")
+    notes.append(f"DATABASE_URL={settings.database_url_redacted}")
     for directory in (settings.model_dir, settings.data_dir, settings.log_dir):
         if directory.exists():
             notes.append(f"Directory OK: {directory}")
@@ -75,23 +76,17 @@ def _check_config() -> tuple[bool, list[str]]:
 
 
 def _check_database() -> tuple[bool, str]:
-    import psycopg
-
     from app.config import get_settings
+    from app.db.schema import inspect_schema_readiness
 
     settings = get_settings()
-    try:
-        with psycopg.connect(settings.database_url, connect_timeout=5) as conn:
-            row = conn.execute("SHOW server_version").fetchone()
-            version = row[0] if row else "unknown"
-            ext = conn.execute(
-                "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
-            ).fetchone()
-            if ext is None:
-                return False, f"PostgreSQL {version} reachable, but pgvector is not installed"
-            return True, f"PostgreSQL {version} reachable, pgvector {ext[0]}"
-    except Exception as exc:  # noqa: BLE001
-        return False, f"Database connection failed: {type(exc).__name__}: {exc}"
+    status = inspect_schema_readiness(settings.database_url)
+    if status.ok:
+        return True, f"Ready at {settings.database_url_redacted}; migrations applied={len(status.applied)}"
+    detail = status.summary()
+    if status.pending:
+        detail += ". Run: python scripts/setup.py"
+    return False, detail
 
 
 def main() -> int:
@@ -108,9 +103,9 @@ def main() -> int:
 
     if config_ok:
         ok, detail = _check_database()
-        results.append(("Database + pgvector", ok, detail))
+        results.append(("Database + pgvector + schema", ok, detail))
     else:
-        results.append(("Database + pgvector", False, "Skipped: configuration invalid"))
+        results.append(("Database + pgvector + schema", False, "Skipped: configuration invalid"))
 
     print("FMM environment validation")
     print("=" * 60)

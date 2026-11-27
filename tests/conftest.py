@@ -1,8 +1,8 @@
 """Shared pytest fixtures.
 
 Unit tests run without a database. Integration tests are skipped unless a
-PostgreSQL 16 + pgvector instance is reachable (start it with
-``python scripts/dev_db.py start``).
+PostgreSQL 16 + pgvector instance is reachable. Set TEST_DATABASE_URL to an
+isolated test database; never point it at production.
 """
 
 from __future__ import annotations
@@ -27,13 +27,13 @@ from psycopg.rows import dict_row  # noqa: E402
 
 from app.config import Settings  # noqa: E402
 
-TEST_DATABASE_URL = os.environ.get(
-    "TEST_DATABASE_URL", "postgresql://postgres@127.0.0.1:55432/fmm_dev"
-)
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "").strip()
 TEST_JWT_SECRET = "test-secret-0123456789-0123456789-0123456789"
 
 
 def database_reachable(url: str) -> bool:
+    if not url:
+        return False
     try:
         with psycopg.connect(url, connect_timeout=3) as conn:
             conn.execute("SELECT 1")
@@ -44,6 +44,10 @@ def database_reachable(url: str) -> bool:
 
 @pytest.fixture(scope="session")
 def database_url() -> str:
+    if not TEST_DATABASE_URL:
+        pytest.skip(
+            "TEST_DATABASE_URL is not set. Set it to an isolated PostgreSQL 16+pgvector database."
+        )
     return TEST_DATABASE_URL
 
 
@@ -63,9 +67,10 @@ def migrated_db(database_url: str) -> bool:
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
+    db_url = TEST_DATABASE_URL or "postgresql://postgres:postgres@127.0.0.1:5432/fmm_test"
     return Settings(
         app_env="test",
-        database_url=TEST_DATABASE_URL,
+        database_url=db_url,
         jwt_secret=TEST_JWT_SECRET,
         vision_provider="qwen",
         gemini_api_key=None,

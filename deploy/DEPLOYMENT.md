@@ -39,13 +39,10 @@ sudo -u fmm vim /etc/fmm-assistant/fmm.env
 
 Set at least:
 
-- `DATABASE_URL` - production PostgreSQL 16 with pgvector.
+- `DATABASE_URL` - production/remote PostgreSQL 16 with pgvector. This is the only DB switch; no code changes.
 - `JWT_SECRET` - generated with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
-- Exactly one vision provider credential (`GEMINI_API_KEY` + `GEMINI_VISION_MODEL`,
-  or the Qwen/Databricks values) and one chat provider (`CHAT_PROVIDER`).
+- Exactly one vision provider credential (`GEMINI_API_KEY` + `GEMINI_VISION_MODEL`, or Qwen/Databricks values) and one chat provider (`CHAT_PROVIDER`).
 - `HF_HUB_OFFLINE=1` so no model is downloaded at runtime.
-- `API_BASE_URL` is not needed on the server; the UI unit sets it to
-  `http://127.0.0.1:8000`.
 
 Secrets live only in this file. They are never stored in PostgreSQL, returned by
 the API or written to logs.
@@ -53,13 +50,12 @@ the API or written to logs.
 ## 4. Database
 
 ```bash
-sudo -u fmm /opt/fmm-assistant/venv/bin/python -m app.db.migrate
+sudo -u fmm /opt/fmm-assistant/venv/bin/python scripts/setup.py
 sudo -u fmm /opt/fmm-assistant/venv/bin/python -m app.db.migrate --status
 sudo -u fmm /opt/fmm-assistant/venv/bin/python scripts/create_admin.py --username admin
 ```
 
-Migrations are plain SQL in `app/db/migrations`, tracked in `schema_migrations`
-with SHA-256 checksums. Never edit an applied migration; add a new file.
+`setup.py` validates config, applies only pending migrations to `DATABASE_URL`, and verifies schema readiness. Migrations are plain SQL in `app/db/migrations`, tracked in `schema_migrations` with SHA-256 checksums. Never edit applied migrations; add a new file. Do not auto-migrate from multiple app workers.
 
 ## 5. Services
 

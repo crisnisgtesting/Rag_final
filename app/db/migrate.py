@@ -1,6 +1,6 @@
-"""SQL migration runner.
+﻿"""SQL migration runner.
 
-Migrations are plain, ordered ``.sql`` files tracked in ``schema_migrations``.
+Migrations are plain, ordered `.sql` files tracked in `schema_migrations`.
 Production tables are never created by ad-hoc application startup logic.
 """
 
@@ -41,20 +41,42 @@ def _checksum(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def ensure_schema_migrations_table(conn: psycopg.Connection) -> None:
+    conn.execute(_SCHEMA_MIGRATIONS_DDL)
+
+
 def applied_versions(conn: psycopg.Connection) -> dict[str, str]:
+    ensure_schema_migrations_table(conn)
     rows = conn.execute("SELECT version, checksum FROM schema_migrations").fetchall()
     return {row[0]: row[1] for row in rows}
+
+
+def migration_status(conn: psycopg.Connection, migrations_dir: Path = MIGRATIONS_DIR) -> dict:
+    applied = applied_versions(conn)
+    files = migration_files(migrations_dir)
+    checksum_mismatches = [
+        path.name
+        for path in files
+        if path.name in applied and applied[path.name] != _checksum(path)
+    ]
+    return {
+        "applied": [path.name for path in files if path.name in applied],
+        "pending": [path.name for path in files if path.name not in applied],
+        "checksum_mismatches": checksum_mismatches,
+    }
 
 
 def apply_migrations(
     conn: psycopg.Connection,
     migrations_dir: Path = MIGRATIONS_DIR,
 ) -> list[str]:
-    """Apply pending migrations. Returns the list of newly applied versions.
+    """Apply pending migrations. Returns newly applied versions.
 
-    Raises ``MigrationError`` if an already-applied migration was modified.
+    Raises `MigrationError` if an already-applied migration was modified.
+    Uses a PostgreSQL advisory lock so concurrent callers cannot apply the same
+    migration set simultaneously.
     """
-    conn.execute(_SCHEMA_MIGRATIONS_DDL)
+    ensure_schema_migrations_table(conn)
     conn.execute("SELECT pg_advisory_lock(%s)", (_ADVISORY_LOCK_KEY,))
     applied_now: list[str] = []
     try:
@@ -64,7 +86,8 @@ def apply_migrations(
             if path.name in applied:
                 if applied[path.name] != checksum:
                     raise MigrationError(
-                        f"Migration {path.name} was modified after being applied"
+                        f"Migration {path.name} was modified after being applied. "
+                        "Do not edit applied migrations; add a new migration instead."
                     )
                 continue
             sql = path.read_text(encoding="utf-8")
@@ -81,28 +104,58 @@ def apply_migrations(
     return applied_now
 
 
-def migration_status(conn: psycopg.Connection, migrations_dir: Path = MIGRATIONS_DIR) -> dict:
-    conn.execute(_SCHEMA_MIGRATIONS_DDL)
-    applied = applied_versions(conn)
-    files = migration_files(migrations_dir)
-    return {
-        "applied": [path.name for path in files if path.name in applied],
-        "pending": [path.name for path in files if path.name not in applied],
-    }
+def verify_migrations(database_url: str, migrations_dir: Path = MIGRATIONS_DIR) -> dict:
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        status = migration_status(conn, migrations_dir=migrations_dir)
+        ext = conn.execute(
+            "SELECT 1 FROM pg_extension WHERE extname = 'vector'"
+        ).fetchone()
+    status["pgvector"] = ext is not None
+    status["ready"] = bool(status["pgvector"]) and not status["pending"] and not status["checksum_mismatches"]
+    return status
+
+
+def _redact_db_target(database_url: str) -> str:
+    from urllib.parse import urlsplit, urlunsplit
+
+    try:
+        parts = urlsplit(database_url)
+    except Exception:  # noqa: BLE001
+        return "<invalid DATABASE_URL>"
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    if parts.username:
+        host = f"{parts.username}:***@{host}"
+    return urlunsplit((parts.scheme, host, parts.path or "", "", ""))
 
 
 def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Apply FMM database migrations")
     parser.add_argument("--status", action="store_true", help="Show migration status only")
+    parser.add_argument(
+        "--database-url",
+        default=None,
+        help="Override DATABASE_URL from config/.env for this command only",
+    )
     args = parser.parse_args(argv)
     settings = get_settings()
     configure_logging(settings.log_level, json_logs=False)
+    database_url = args.database_url or settings.database_url
     try:
-        with psycopg.connect(settings.database_url, autocommit=True) as conn:
+        with psycopg.connect(database_url, autocommit=True) as conn:
             if args.status:
                 status = migration_status(conn)
+                ext = conn.execute(
+                    "SELECT 1 FROM pg_extension WHERE extname = 'vector'"
+                ).fetchone()
+                print(f"database: {_redact_db_target(database_url)}")
+                print(f"pgvector: {'installed' if ext else 'missing'}")
                 print("applied:", *status["applied"], sep="\n  ")
                 print("pending:", *status["pending"], sep="\n  ")
+                if status["checksum_mismatches"]:
+                    print("checksum_mismatches:", *status["checksum_mismatches"], sep="\n  ")
+                    return 1
                 return 0
             applied = apply_migrations(conn)
             if applied:

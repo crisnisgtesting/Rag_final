@@ -20,7 +20,7 @@ searchable. See the phase implementation logs at the end of this file.
 - PyMuPDF for PDF extraction and page rendering
 - BAAI/bge-m3 through ONNX Runtime (the managed machine blocks PyTorch)
 - Vision providers: Qwen3-VL, Gemini, Databricks Model Serving
-- Gemini chat with strict source grounding and citations
+- Chat providers: Gemini, Qwen, Databricks Model Serving, with strict source grounding and citations
 - faster-whisper for local voice transcription (optional)
 
 No Docker. No Redis. No LangChain.
@@ -28,85 +28,48 @@ No Docker. No Redis. No LangChain.
 ## Requirements
 
 - Python 3.11 (3.11.x only)
-- PostgreSQL 16 with the `vector` extension. Phase 2 retrieval uses dense vectors
-  plus PostgreSQL's built-in full-text search (`simple` configuration), so
-  `pg_trgm` and `unaccent` are not required.
-- For local development on Windows/macOS/Linux, the `pgserver` development
-  dependency provides PostgreSQL 16.2 with pgvector in user space.
+- PostgreSQL 16 with the `vector` extension. `pg_trgm`/`unaccent` are optional in dev; install contrib in production if needed.
+- For local development, `pgserver` (dev dependency) provides PostgreSQL 16 + pgvector in user space. Remote/CRIS PostgreSQL is also supported by changing only `DATABASE_URL`.
 
 ## Quick start
 
-### Windows (PowerShell)
+### New computer (local or remote DB)
 
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe scripts\dev_db.py start
-.\.venv\Scripts\python.exe -m app.db.migrate
 Copy-Item config\.env.example config\.env   # if config\.env does not exist
+# Edit config/.env: set DATABASE_URL, JWT_SECRET, and provider credentials.
+# Optional local pgserver:
+# .\.venv\Scripts\python.exe scripts\setup.py --start-local-db
+.\.venv\Scripts\python.exe scripts\setup.py
 ```
 
-Edit `config/.env` and set at least `GEMINI_API_KEY` and
-`GEMINI_VISION_MODEL` when using Gemini, or the Qwen/Databricks values for the
-other providers. Generate a JWT secret with:
+`scripts/setup.py` validates config, connects to `DATABASE_URL`, applies pending SQL migrations, and verifies schema readiness. It never prints secrets.
 
-```powershell
-python -c "import secrets; print(secrets.token_urlsafe(48))"
-```
-
-Install the Phase 2 ML dependencies and download the BGE-M3 ONNX model once:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-ml.txt
-$env:HF_HUB_DISABLE_XET='1'
-.\.venv\Scripts\python.exe scripts\download_models.py --backend onnx
-```
-
-Create an administrator, then start the API and UI in **separate terminals**
-(the API must stay running while the UI is used):
-
-```powershell
-# Terminal 1: database (leave running if not already started)
-.\.venv\Scripts\python.exe scripts\dev_db.py start
-# Terminal 2: API (leave running)
-.\.venv\Scripts\python.exe -m app
-# Terminal 3: UI (leave running)
-.\.venv\Scripts\python.exe -m streamlit run frontend\streamlit_app.py
-```
-
-Create the first administrator once, with the password entered privately:
+Create admin and start services:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\create_admin.py --username admin --email you@example.com
+.\.venv\Scripts\python.exe -m app
+.\.venv\Scripts\python.exe -m streamlit run frontend\streamlit_app.py
 ```
 
-API: http://127.0.0.1:8000 (docs at `/docs` in non-production).
-UI: http://127.0.0.1:8501.
+### CRIS / remote server
 
-`scripts/dev_setup.ps1` automates dependency installation, database startup,
-migrations and validation.
-
-### Linux
-
-```bash
-./scripts/install_dependencies.sh --dev
-venv/bin/python scripts/dev_db.py start
-venv/bin/python -m app.db.migrate
-cp config/.env.example config/.env
-venv/bin/python scripts/create_admin.py --username admin
-./scripts/start_api.sh
-./scripts/start_ui.sh
+```powershell
+# Set DATABASE_URL in config/.env to the remote PostgreSQL 16 + pgvector server
+.\.venv\Scripts\python.exe scripts\setup.py
+.\.venv\Scripts\python.exe -m app
 ```
 
-On production Linux hosts, point `DATABASE_URL` at the managed PostgreSQL 16
-server instead of using `scripts/dev_db.py`.
+No manual table/schema creation. Migrations are applied only when pending and are tracked by `schema_migrations` SHA-256 checksums.
+
+`scripts/dev_setup.ps1` can automate Windows dev install; pass `-StartLocalDb` to start local pgserver.
 
 ## Configuration
 
-All configuration is environment based and read from `config/.env` (never
-committed). See `config/.env.example` for every variable. Secrets are held in
-memory and are never stored in PostgreSQL, returned by the API or written to
-logs.
+All configuration is environment based and read from `config/.env` (never committed). `DATABASE_URL` is the single DB connection source for app, migrations, setup, and health checks. Switch local/remote by changing `DATABASE_URL` only. See `config/.env.example` for local/remote examples. Secrets are never stored in PostgreSQL, returned by API, or written to logs.
 
 Vision provider selection:
 
@@ -123,18 +86,19 @@ Vision provider selection:
   JSON. `gemini-4-argon` is a working fallback for pages that Gemini 3.x refuses
   with `finishReason=RECITATION`; set it explicitly for that job.
 
-Databricks endpoints must use the verified `openai_chat` content-parts payload
-style.
+Databricks endpoints use the verified `openai_chat` payload. Configure either
+`DATABRICKS_TOKEN` or `DATABRICKS_CLIENT_ID`/`DATABRICKS_CLIENT_SECRET`
+(client-credentials token fetched from `{DATABRICKS_HOST}/oidc/v1/token`).
+`DATABRICKS_CHAT_ENDPOINT` defaults to `DATABRICKS_VISION_ENDPOINT`.
 
 ## Database
 
-Migrations are plain SQL files in `app/db/migrations` and are tracked in
-`schema_migrations` with SHA-256 checksums. Applied migrations must never be
-edited.
+Migrations are plain SQL files in `app/db/migrations` and are tracked in `schema_migrations` with SHA-256 checksums. Applied migrations are never edited/deleted; only pending migrations are applied. Concurrent applies are protected by a PostgreSQL advisory lock.
 
 ```bash
+python scripts/setup.py             # validate + apply pending + verify readiness
 python -m app.db.migrate            # apply pending migrations
-python -m app.db.migrate --status   # show applied/pending
+python -m app.db.migrate --status   # show applied/pending/checksum issues
 ```
 
 Tables: users, roles, user_roles, api_tokens, audit_log, documents,
@@ -234,8 +198,7 @@ python -m pytest tests/unit -q
 ruff check .
 ```
 
-Integration tests expect the development database from `scripts/dev_db.py`.
-Override with `TEST_DATABASE_URL`.
+Integration tests require `TEST_DATABASE_URL` pointing to an isolated PostgreSQL 16 + pgvector database. They skip when unset. Never point `TEST_DATABASE_URL` at production.
 
 ## Platform notes
 

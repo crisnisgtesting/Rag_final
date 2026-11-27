@@ -35,9 +35,27 @@ async def knowledge_summary(
         ("rules", "knowledge_rules"),
         ("page_markdown", "page_markdown"),
     ):
-        row = await (
-            await conn.execute(f"SELECT count(*) AS n FROM {table} {where}", params)
-        ).fetchone()
+        if table == "workflow_steps":
+            if version_id:
+                row = await (
+                    await conn.execute(
+                        """
+                        SELECT count(*) AS n
+                        FROM workflow_steps s
+                        JOIN workflows w ON w.id = s.workflow_id
+                        WHERE w.document_version_id = %s
+                        """,
+                        params,
+                    )
+                ).fetchone()
+            else:
+                row = await (
+                    await conn.execute("SELECT count(*) AS n FROM workflow_steps")
+                ).fetchone()
+        else:
+            row = await (
+                await conn.execute(f"SELECT count(*) AS n FROM {table} {where}", params)
+            ).fetchone()
         counts[key] = int(row["n"])
     conflict_where = "WHERE status = 'open'" if not version_id else (
         "WHERE status = 'open' AND document_id = "

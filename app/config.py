@@ -54,7 +54,8 @@ class Settings(BaseSettings):
     )
     max_upload_mb: int = 200
 
-    database_url: str = "postgresql://postgres@127.0.0.1:55432/fmm_dev"
+    # Single source of truth for all DB connections. Override in config/.env.
+    database_url: str = "postgresql://postgres:postgres@127.0.0.1:5432/fmm_dev"
 
     jwt_secret: SecretStr = SecretStr("dev-only-insecure-change-me")
     jwt_algorithm: str = "HS256"
@@ -75,8 +76,13 @@ class Settings(BaseSettings):
 
     databricks_host: str | None = None
     databricks_token: SecretStr | None = None
+    databricks_client_id: str | None = None
+    databricks_client_secret: SecretStr | None = None
     databricks_vision_endpoint: str | None = None
+    databricks_chat_endpoint: str | None = None
     databricks_vision_payload_style: Literal["openai_chat"] = "openai_chat"
+    databricks_oauth_scope: str | None = "model-serving"
+    databricks_trust_env: bool = False
 
     vision_timeout_seconds: float = 120.0
     vision_max_retries: int = 3
@@ -153,10 +159,14 @@ class Settings(BaseSettings):
         "qwen_vision_api_key",
         "gemini_api_key",
         "databricks_token",
+        "databricks_client_secret",
         "gemini_vision_model",
         "gemini_chat_model",
         "databricks_host",
+        "databricks_client_id",
         "databricks_vision_endpoint",
+        "databricks_chat_endpoint",
+        "databricks_oauth_scope",
         mode="before",
     )
     @classmethod
@@ -203,6 +213,35 @@ class Settings(BaseSettings):
     @property
     def effective_chat_model(self) -> str:
         return (self.gemini_chat_model or self.gemini_vision_model or "").strip()
+
+    @property
+    def effective_databricks_chat_endpoint(self) -> str:
+        return (
+            self.databricks_chat_endpoint
+            or self.databricks_vision_endpoint
+            or ""
+        ).strip()
+
+    @property
+    def database_url_redacted(self) -> str:
+        """Return DATABASE_URL without credentials for logs/errors."""
+        from urllib.parse import urlsplit, urlunsplit
+
+        try:
+            parts = urlsplit(self.database_url)
+        except Exception:  # noqa: BLE001
+            return "<invalid DATABASE_URL>"
+        hostname = parts.hostname or ""
+        if not hostname:
+            return "<invalid DATABASE_URL>"
+        host = hostname
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        user = parts.username
+        if user:
+            host = f"{user}:***@{host}"
+        path = parts.path or ""
+        return urlunsplit((parts.scheme, host, path, "", ""))
 
 
 @lru_cache(maxsize=1)

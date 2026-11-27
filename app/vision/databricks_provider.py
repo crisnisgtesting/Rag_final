@@ -1,4 +1,4 @@
-"""Databricks Model Serving Vision provider."""
+﻿"""Databricks Model Serving Vision provider."""
 
 from __future__ import annotations
 
@@ -6,6 +6,10 @@ import time
 
 from app.config import Settings
 from app.vision.base import VisionConfigurationError, VisionProvider, VisionResponseError
+from app.vision.databricks_auth import (
+    databricks_auth_configured,
+    get_databricks_bearer_token,
+)
 from app.vision.http import request_with_retry
 from app.vision.image_utils import image_data_url
 from app.vision.parsing import parse_vision_result
@@ -24,16 +28,10 @@ class DatabricksVisionProvider(VisionProvider):
 
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings)
-        token = (
-            settings.databricks_token.get_secret_value()
-            if settings.databricks_token is not None
-            else ""
-        )
         missing = [
             name
             for name, value in (
                 ("DATABRICKS_HOST", settings.databricks_host),
-                ("DATABRICKS_TOKEN", token),
                 ("DATABRICKS_VISION_ENDPOINT", settings.databricks_vision_endpoint),
             )
             if not (value or "").strip()
@@ -41,6 +39,12 @@ class DatabricksVisionProvider(VisionProvider):
         if missing:
             raise VisionConfigurationError(
                 f"Databricks is not fully configured: missing {', '.join(missing)}",
+                provider=self.provider_name,
+            )
+        if not databricks_auth_configured(settings):
+            raise VisionConfigurationError(
+                "Databricks is not fully configured: provide DATABRICKS_TOKEN or "
+                "DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET",
                 provider=self.provider_name,
             )
         if settings.databricks_vision_payload_style != "openai_chat":
@@ -59,11 +63,13 @@ class DatabricksVisionProvider(VisionProvider):
         assert self.settings.databricks_host is not None
         return self.settings.databricks_host.rstrip("/")
 
-    def _headers(self) -> dict[str, str]:
-        assert self.settings.databricks_token is not None
+    async def _headers(self) -> dict[str, str]:
+        token = await get_databricks_bearer_token(
+            self.settings, timeout=min(self.settings.vision_timeout_seconds, 60.0)
+        )
         return {
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.settings.databricks_token.get_secret_value()}",
+            "Authorization": f"Bearer {token}",
         }
 
     async def analyze_page(
@@ -108,8 +114,9 @@ class DatabricksVisionProvider(VisionProvider):
             provider=self.provider_name,
             timeout=self.settings.vision_timeout_seconds,
             max_retries=self.settings.vision_max_retries,
-            headers=self._headers(),
+            headers=await self._headers(),
             json_body=payload,
+            trust_env=bool(self.settings.databricks_trust_env),
         )
         latency_ms = int((time.perf_counter() - started) * 1000)
 
@@ -188,16 +195,27 @@ class DatabricksVisionProvider(VisionProvider):
                 provider=self.provider_name,
                 timeout=min(self.settings.vision_timeout_seconds, 15.0),
                 max_retries=0,
-                headers=self._headers(),
+                headers=await self._headers(),
+                trust_env=bool(self.settings.databricks_trust_env),
             )
         except Exception as exc:  # noqa: BLE001
+            detail = str(exc)
+            status_name = "unreachable"
+            # Metadata endpoint can return 401 when token lacks workspace API scope,
+            # while serving invocation still works with model-serving scope.
+            if "HTTP 401" in detail or "HTTP 403" in detail:
+                status_name = "auth_limited"
+                detail = (
+                    f"{detail}. Endpoint metadata check failed; verify Databricks "
+                    "token/client permissions. Serving invocation may still work."
+                )
             return ProviderHealth(
                 provider=self.provider_name,
                 model=self.model_name,
                 configured=True,
                 reachable=False,
-                status="unreachable",
-                detail=str(exc),
+                status=status_name,
+                detail=detail,
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
 

@@ -47,6 +47,22 @@ def _build_lifespan(settings: Settings):
         )
         await init_pool(settings)
         try:
+            from app.db.schema import inspect_schema_readiness
+
+            readiness = inspect_schema_readiness(settings.database_url)
+            if not readiness.ok:
+                logger.error(
+                    "database_schema_not_ready",
+                    database=settings.database_url_redacted,
+                    detail=readiness.summary(),
+                    pending=readiness.pending,
+                    checksum_mismatches=readiness.checksum_mismatches,
+                )
+                raise RuntimeError(
+                    "Database schema is not ready. "
+                    f"{readiness.summary()} "
+                    "Run: python scripts/setup.py (or python -m app.db.migrate)."
+                )
             from app.ingestion.job_runner import recover_stale_jobs
 
             try:

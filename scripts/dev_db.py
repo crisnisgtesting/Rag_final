@@ -1,8 +1,8 @@
-"""Start/stop a self-contained PostgreSQL 16 + pgvector instance for development.
+﻿"""Start/stop a self-contained PostgreSQL 16 + pgvector instance for development.
 
-This uses the PostgreSQL binaries bundled with the ``pgserver`` development
-dependency. Production uses an authorized PostgreSQL 16 server configured via
-DATABASE_URL; nothing here is used in production.
+This script manages ONLY local pgserver data/processes. It does not configure the
+application. Set DATABASE_URL in config/.env to the database you want the app
+and migration runner to use (local or remote).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PGDATA = REPO_ROOT / ".pgdata"
-DEFAULT_PORT = 55432
+DEFAULT_PORT = 5432
 DEFAULT_DATABASE = "fmm_dev"
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -105,8 +105,11 @@ def start(pgdata: Path, port: int, database: str) -> None:
         if code != 0:
             raise SystemExit(f"postgres failed to start; see {log_file}")
     _ensure_database(port, database)
-    print(f"PostgreSQL running on 127.0.0.1:{port} (database: {database})")
-    print(f"DATABASE_URL=postgresql://postgres@127.0.0.1:{port}/{database}")
+    print(f"Local pgserver running on 127.0.0.1:{port} (database: {database})")
+    print(
+        "If you want the app to use this local DB, set in config/.env: "
+        f"DATABASE_URL=postgresql://postgres@127.0.0.1:{port}/{database}"
+    )
 
 
 def stop(pgdata: Path) -> None:

@@ -192,7 +192,7 @@ async def test_vision_provider(
             configured=True,
             reachable=False,
             status="error",
-            detail=f"Connectivity test failed: {type(exc).__name__}",
+            detail=f"Connectivity test failed: {type(exc).__name__}: {exc}",
         )
     return health
 

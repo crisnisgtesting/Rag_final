@@ -18,6 +18,7 @@ def test_production_accepts_strong_secret() -> None:
         database_url="postgresql://user:pass@db:5432/fmm",
     )
     assert settings.is_production is True
+    assert "pass" not in settings.database_url_redacted
 
 
 def test_blank_provider_credentials_become_none() -> None:
