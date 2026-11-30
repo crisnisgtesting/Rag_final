@@ -362,6 +362,7 @@ class FmmApiClient:
             "POST",
             f"/knowledge/versions/{version_id}/rebuild",
             params={"approve": str(approve).lower()},
+            timeout=180.0,
         )
 
     def eval_cases(self, active_only: bool = True) -> dict[str, Any]:

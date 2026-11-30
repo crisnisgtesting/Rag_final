@@ -242,26 +242,28 @@ if admin:
     rebuild_col, approve_col = st.columns(2)
     with rebuild_col:
         if st.button("Rebuild knowledge", use_container_width=True):
-            try:
-                result = client.rebuild_knowledge(version_id, approve=False)
-            except ApiError as exc:
-                st.error(str(exc))
-            else:
-                st.success(f"Rebuilt knowledge: {result.get('stats')}")
-                st.rerun()
+            with st.spinner("Rebuilding knowledge from saved page analyses..."):
+                try:
+                    result = client.rebuild_knowledge(version_id, approve=False)
+                except ApiError as exc:
+                    st.error(str(exc))
+                else:
+                    st.success(f"Rebuilt knowledge: {result.get('stats')}")
+                    st.rerun()
     with approve_col:
         if st.button(
             "Approve knowledge",
             use_container_width=True,
             disabled=not counts.get("workflows"),
         ):
-            try:
-                result = client.rebuild_knowledge(version_id, approve=True)
-            except ApiError as exc:
-                st.error(str(exc))
-            else:
-                st.success(f"Approved knowledge: {result.get('stats')}")
-                st.rerun()
+            with st.spinner("Rebuilding and approving knowledge..."):
+                try:
+                    result = client.rebuild_knowledge(version_id, approve=True)
+                except ApiError as exc:
+                    st.error(str(exc))
+                else:
+                    st.success(f"Approved knowledge: {result.get('stats')}")
+                    st.rerun()
 
 try:
     workflows = client.knowledge_workflows(version_id=version_id, limit=50).get("items", [])
