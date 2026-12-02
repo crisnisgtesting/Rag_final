@@ -222,28 +222,30 @@ if pending_transcript:
     st.session_state["chat_question"] = merged
     st.session_state["voice_applied"] = merged
 
-with st.form("chat_form", clear_on_submit=True):
-    question = st.text_area(
-        "Question",
-        height=110,
-        key="chat_question",
-        placeholder="Example: What should I check before parting a hot axle train?",
+if st.session_state.pop("clear_chat_question", False):
+    st.session_state["chat_question"] = ""
+
+question = st.text_area(
+    "Question",
+    height=110,
+    key="chat_question",
+    placeholder="Example: What should I check before parting a hot axle train?",
+)
+left, right = st.columns([1, 2])
+with left:
+    top_k = st.slider("Sources to retrieve", 1, 20, 8)
+    stream_enabled = st.checkbox("Stream the answer", value=False)
+    document_types = st.multiselect(
+        "Document type", options=["pdf", "docx", "markdown"], default=[]
     )
-    left, right = st.columns([1, 2])
-    with left:
-        top_k = st.slider("Sources to retrieve", 1, 20, 8)
-        stream_enabled = st.checkbox("Stream the answer", value=False)
-        document_types = st.multiselect(
-            "Document type", options=["pdf", "docx", "markdown"], default=[]
-        )
-    with right:
-        selected_documents = st.multiselect(
-            "Limit to documents (optional)",
-            options=list(document_options),
-            format_func=lambda value: document_options.get(value, value),
-            disabled=not document_options,
-        )
-    submitted = st.form_submit_button("Ask", use_container_width=True)
+with right:
+    selected_documents = st.multiselect(
+        "Limit to documents (optional)",
+        options=list(document_options),
+        format_func=lambda value: document_options.get(value, value),
+        disabled=not document_options,
+    )
+submitted = st.button("Ask", use_container_width=True)
 
 if submitted:
     if not question.strip():
@@ -279,6 +281,7 @@ if submitted:
                         st.error(str(payload.get("message") if isinstance(payload, dict) else payload))
                 if answer_parts:
                     st.session_state["chat_session_id"] = streamed_session
+                    st.session_state["clear_chat_question"] = True
                     st.rerun()
     else:
         with st.spinner("Searching approved documents and composing an answer..."):
@@ -294,4 +297,5 @@ if submitted:
                 st.error(str(exc))
             else:
                 st.session_state["chat_session_id"] = result.get("session_id")
+                st.session_state["clear_chat_question"] = True
                 st.rerun()

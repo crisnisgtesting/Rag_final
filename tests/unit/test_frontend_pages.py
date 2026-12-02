@@ -87,6 +87,10 @@ class StubClient:
             "model": "small",
         }
 
+    def chat(self, question: str, **kwargs: Any) -> dict[str, Any]:
+        self._record(f"chat:{question}")
+        return {"session_id": "test-session"}
+
 
 @pytest.fixture
 def stub_client(monkeypatch: pytest.MonkeyPatch) -> StubClient:
@@ -135,3 +139,24 @@ def test_dictated_question_is_prefilled_in_the_question_box(
     )
     assert question.value == "mark daily attendance for my group"
     assert "voice_transcript" not in app.session_state
+
+
+def test_dictated_question_is_submitted_to_chat(stub_client: StubClient) -> None:
+    """Submitting a prefilled voice question sends the transcript unchanged."""
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_file(str(FRONTEND_ROOT / "pages/4_Chat.py"), default_timeout=30)
+    app.session_state["token"] = "stub-token"
+    app.session_state["user"] = {
+        "username": "tester",
+        "roles": ["admin"],
+        "full_name": "Tester",
+    }
+    app.session_state["voice_transcript"] = "mark daily attendance for my group"
+    app.run()
+
+    ask_button = next(button for button in app.button if button.label == "Ask")
+    ask_button.click().run()
+
+    assert not app.exception, [str(item.value) for item in app.exception]
+    assert "chat:mark daily attendance for my group" in stub_client.calls
